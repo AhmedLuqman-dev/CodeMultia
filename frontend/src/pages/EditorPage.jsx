@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useMemo } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import Editor from "@monaco-editor/react";
 import OnlineUsersList from "../components/OnlineUsersList";
+import Terminal from "../components/Terminal";
 import { socket, normalizeRoomUsers } from "../utils/socket";
 import "../styles/EditorPage.css";
 
@@ -21,12 +22,20 @@ const EditorPage = () => {
   const location = useLocation();
   const chatEndRef = useRef(null);
   const roomIdRef = useRef(roomId);
+  const terminalRef = useRef(null);
+  const activeExecutionRef = useRef(null);
+  const startTimeoutRef = useRef(null);
 
   const [username, setUsername] = useState("");
   const [code, setCode] = useState("");
   const [language, setLanguage] = useState("python");
-  const [output, setOutput] = useState("");
-  const [outputRunBy, setOutputRunBy] = useState("");
+  const [terminalStatus, setTerminalStatus] = useState("idle");
+  const [terminalStartedBy, setTerminalStartedBy] = useState("");
+  const [terminalExitInfo, setTerminalExitInfo] = useState("");
+  const [executionOwnerId, setExecutionOwnerId] = useState(null);
+  const [hostId, setHostId] = useState(null);
+  const [authorizedUserIds, setAuthorizedUserIds] = useState([]);
+  const [socketId, setSocketId] = useState(() => socket.id || null);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState("");
   const [copied, setCopied] = useState(false);
@@ -34,6 +43,15 @@ const EditorPage = () => {
   const [onlineUsers, setOnlineUsers] = useState([]);
 
   roomIdRef.current = roomId;
+
+  const canInteractTerminal = useMemo(() => {
+    if (!executionOwnerId || !socketId) return true;
+    return (
+      executionOwnerId === socketId ||
+      hostId === socketId ||
+      authorizedUserIds.includes(socketId)
+    );
+  }, [executionOwnerId, socketId, hostId, authorizedUserIds]);
 
   const displayUsers = useMemo(() => {
     if (onlineUsers.length > 0) return onlineUsers;
@@ -66,15 +84,83 @@ const EditorPage = () => {
     const onLanguageChange = (lang) => setLanguage(lang);
     const onReceiveChat = ({ user, message }) =>
       setChatMessages((prev) => [...prev, { user, message }]);
-    const onRunStarted = ({ runBy }) => {
-      setIsRunning(true);
-      setOutput(`Running (started by ${runBy})…`);
-      setOutputRunBy(runBy);
+    const onRoomHost = ({ hostId: newHostId }) => {
+      setHostId(newHostId || null);
     };
-    const onCodeOutput = ({ output: result, runBy, error }) => {
+    const onAuthorizedUsers = (ids) => {
+      setAuthorizedUserIds(Array.isArray(ids) ? ids : []);
+    };
+    const clearStartTimeout = () => {
+      if (startTimeoutRef.current) {
+        clearTimeout(startTimeoutRef.current);
+        startTimeoutRef.current = null;
+      }
+    };
+
+    const onTerminalStarted = ({ executionId, language: lang, startedBy, ownerId }) => {
+      clearStartTimeout();
+      console.debug("[Terminal] Received terminal:started", { executionId, lang, startedBy });
+      activeExecutionRef.current = { executionId, ownerId };
+      setExecutionOwnerId(ownerId || null);
+      setTerminalStatus("running");
+      setTerminalStartedBy(startedBy || "");
+      setTerminalExitInfo("");
+      setIsRunning(true);
+      terminalRef.current?.resetPrompt();
+      terminalRef.current?.writeSystemLine(
+        `\n--- Running ${lang} (started by ${startedBy}) ---`,
+        "cyan"
+      );
+      if (ownerId && ownerId === socket.id) {
+        terminalRef.current?.focus();
+      }
+    };
+    const onTerminalOutput = ({ executionId, stream, data }) => {
+      console.debug("[Terminal] Received terminal:output", {
+        executionId,
+        stream,
+        bytes: data?.length || 0,
+      });
+      terminalRef.current?.writeOutput(data, stream);
+    };
+    const onTerminalError = ({ executionId, message }) => {
+      clearStartTimeout();
+      terminalRef.current?.writeSystemLine(`[Error] ${message}`, "error");
+      if (!executionId || activeExecutionRef.current?.executionId === executionId) {
+        setIsRunning(false);
+        setTerminalStatus("error");
+      }
+    };
+    const onTerminalFinished = ({ executionId, exitCode, reason, durationMs }) => {
+      clearStartTimeout();
+      if (activeExecutionRef.current?.executionId === executionId) {
+        activeExecutionRef.current = null;
+        setIsRunning(false);
+        const isStopped =
+          reason === "stopped_by_user" ||
+          reason === "restarted" ||
+          reason === "owner_left" ||
+          reason === "room_closed";
+        const isErr =
+          reason === "compile_error" ||
+          reason === "spawn_error" ||
+          reason === "timeout" ||
+          reason === "compile_timeout" ||
+          reason === "output_limit";
+        setTerminalStatus(isStopped ? "stopped" : isErr ? "error" : "finished");
+        setTerminalExitInfo(`exit ${exitCode ?? "null"} (${durationMs}ms)`);
+      }
+      terminalRef.current?.writeSystemLine(
+        `\n--- Process ${reason} (exit code: ${exitCode ?? "null"}, ${durationMs}ms) ---`,
+        reason === "completed" ? "dim" : "error"
+      );
+    };
+    const onDisconnect = () => {
+      clearStartTimeout();
+      if (activeExecutionRef.current) {
+        activeExecutionRef.current = null;
+      }
       setIsRunning(false);
-      setOutput(error ? `[Error] ${result}` : result);
-      setOutputRunBy(runBy);
     };
     const onRoomClosed = () => {
       alert("The host has left. This room is now closed.");
@@ -86,11 +172,18 @@ const EditorPage = () => {
     socket.on("code-change", onCodeChange);
     socket.on("language-change", onLanguageChange);
     socket.on("receive-chat", onReceiveChat);
-    socket.on("run-started", onRunStarted);
-    socket.on("code-output", onCodeOutput);
+    socket.on("room-host", onRoomHost);
+    socket.on("terminal:authorized-users", onAuthorizedUsers);
+    socket.on("terminal:started", onTerminalStarted);
+    socket.on("terminal:output", onTerminalOutput);
+    socket.on("terminal:error", onTerminalError);
+    socket.on("terminal:finished", onTerminalFinished);
+    socket.on("disconnect", onDisconnect);
     socket.on("room-closed", onRoomClosed);
+    console.debug("[Terminal] Socket listeners registered", { roomId });
 
     const joinRoom = () => {
+      setSocketId(socket.id || null);
       socket.emit("join", { roomId, username }, (users) => {
         setOnlineUsers(normalizeRoomUsers(users));
       });
@@ -103,14 +196,20 @@ const EditorPage = () => {
     }
 
     return () => {
+      clearStartTimeout();
       socket.off("connect", joinRoom);
+      socket.off("disconnect", onDisconnect);
       socket.off("room-users", onRoomUsers);
       socket.off("load-code", onLoadCode);
       socket.off("code-change", onCodeChange);
       socket.off("language-change", onLanguageChange);
       socket.off("receive-chat", onReceiveChat);
-      socket.off("run-started", onRunStarted);
-      socket.off("code-output", onCodeOutput);
+      socket.off("room-host", onRoomHost);
+      socket.off("terminal:authorized-users", onAuthorizedUsers);
+      socket.off("terminal:started", onTerminalStarted);
+      socket.off("terminal:output", onTerminalOutput);
+      socket.off("terminal:error", onTerminalError);
+      socket.off("terminal:finished", onTerminalFinished);
       socket.off("room-closed", onRoomClosed);
       socket.emit("user-left", { roomId: roomIdRef.current });
     };
@@ -151,9 +250,57 @@ const EditorPage = () => {
   };
 
   const handleRunCode = () => {
+    if (!socket.connected) {
+      setIsRunning(false);
+      setTerminalStatus("error");
+      terminalRef.current?.writeSystemLine(
+        "[Error] Not connected to backend server. Please check your connection.",
+        "error"
+      );
+      return;
+    }
+
     setIsRunning(true);
-    setOutput("Executing…");
-    socket.emit("run-code", { roomId, code, language, user: username });
+    setTerminalStatus("starting");
+    setTerminalExitInfo("");
+    if (startTimeoutRef.current) {
+      clearTimeout(startTimeoutRef.current);
+    }
+    startTimeoutRef.current = setTimeout(() => {
+      startTimeoutRef.current = null;
+      setIsRunning(false);
+      setTerminalStatus("error");
+      terminalRef.current?.writeSystemLine(
+        "[Error] Terminal server did not respond. Ensure the updated backend is running and VITE_BACKEND_URL is configured.",
+        "error"
+      );
+    }, 5000);
+
+    console.debug("[Terminal] Emitting terminal:start", { roomId, language });
+    socket.emit("terminal:start", { roomId, code, language });
+  };
+
+  const handleStopCode = () => {
+    socket.emit("terminal:stop", {
+      roomId,
+      executionId: activeExecutionRef.current?.executionId,
+    });
+  };
+
+  const handleSendTerminalInput = (input) => {
+    socket.emit("terminal:input", {
+      roomId,
+      executionId: activeExecutionRef.current?.executionId,
+      input,
+    });
+  };
+
+  const handleClearTerminal = () => {
+    setTerminalExitInfo("");
+    if (!isRunning) {
+      setTerminalStatus("idle");
+      setTerminalStartedBy("");
+    }
   };
 
   const handleLeaveRoom = () => {
@@ -219,33 +366,16 @@ const EditorPage = () => {
             />
           </div>
 
-          <div className="editor-output">
-            <div className="editor-output-header">
-              <span>
-                Output
-                {outputRunBy && !isRunning && (
-                  <span className="editor-output-meta"> · run by {outputRunBy}</span>
-                )}
-              </span>
-              {output && !isRunning && (
-                <button
-                  type="button"
-                  className="editor-output-clear"
-                  onClick={() => {
-                    setOutput("");
-                    setOutputRunBy("");
-                  }}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-            <pre className="editor-output-body">
-              {isRunning && !output
-                ? "Executing…"
-                : output || "Click 'Run' to execute your code......"}
-            </pre>
-          </div>
+          <Terminal
+            ref={terminalRef}
+            status={terminalStatus}
+            startedBy={terminalStartedBy}
+            exitInfo={terminalExitInfo}
+            canInteract={canInteractTerminal}
+            onSendInput={handleSendTerminalInput}
+            onStop={handleStopCode}
+            onClear={handleClearTerminal}
+          />
         </main>
 
         <aside className="editor-sidebar">
