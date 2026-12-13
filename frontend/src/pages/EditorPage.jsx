@@ -4,7 +4,6 @@ import Editor from "@monaco-editor/react";
 import OnlineUsersList from "../components/OnlineUsersList";
 import Terminal from "../components/Terminal";
 import { socket, normalizeRoomUsers } from "../utils/socket";
-import { createJdoodleExecution } from "../utils/jdoodleClient";
 import "../styles/EditorPage.css";
 
 const USERNAME_KEY = "codemultia_username";
@@ -25,13 +24,10 @@ const EditorPage = () => {
   const roomIdRef = useRef(roomId);
   const terminalRef = useRef(null);
   const activeExecutionRef = useRef(null);
-  const jdoodleSessionRef = useRef(null);
   const startTimeoutRef = useRef(null);
 
   const [username, setUsername] = useState("");
   const [code, setCode] = useState("");
-  const codeRef = useRef(code);
-  codeRef.current = code;
   const [language, setLanguage] = useState("python");
   const [terminalStatus, setTerminalStatus] = useState("idle");
   const [terminalStartedBy, setTerminalStartedBy] = useState("");
@@ -137,9 +133,6 @@ const EditorPage = () => {
     };
     const onTerminalFinished = ({ executionId, exitCode, reason, durationMs }) => {
       clearStartTimeout();
-      if (jdoodleSessionRef.current?.executionId === executionId) {
-        jdoodleSessionRef.current = null;
-      }
       if (activeExecutionRef.current?.executionId === executionId) {
         activeExecutionRef.current = null;
         setIsRunning(false);
@@ -152,9 +145,8 @@ const EditorPage = () => {
           reason === "compile_error" ||
           reason === "spawn_error" ||
           reason === "timeout" ||
-          reason === "connection_error" ||
-          reason === "disconnected" ||
-          reason === "error";
+          reason === "compile_timeout" ||
+          reason === "output_limit";
         setTerminalStatus(isStopped ? "stopped" : isErr ? "error" : "finished");
         setTerminalExitInfo(`exit ${exitCode ?? "null"} (${durationMs}ms)`);
       }
@@ -163,72 +155,8 @@ const EditorPage = () => {
         reason === "completed" ? "dim" : "error"
       );
     };
-    const onJdoodleSession = ({ executionId, token, wsUrl, jdoodleConfig }) => {
-      clearStartTimeout();
-      if (jdoodleSessionRef.current) {
-        jdoodleSessionRef.current.stop("restarted");
-        jdoodleSessionRef.current = null;
-      }
-
-      const runner = createJdoodleExecution({
-        wsUrl,
-        token,
-        code: codeRef.current,
-        jdoodleConfig,
-        onRunning: () => {
-          setTerminalStatus("running");
-          terminalRef.current?.focus();
-        },
-        onOutput: (data) => {
-          terminalRef.current?.writeOutput(data, "stdout");
-          socket.emit("terminal:relay-output", {
-            roomId: roomIdRef.current,
-            executionId,
-            stream: "stdout",
-            data,
-          });
-        },
-        onError: (message) => {
-          terminalRef.current?.writeSystemLine(`[Error] ${message}`, "error");
-          socket.emit("terminal:relay-error", {
-            roomId: roomIdRef.current,
-            executionId,
-            message,
-          });
-        },
-        onFinished: ({ exitCode, reason }) => {
-          if (jdoodleSessionRef.current?.executionId === executionId) {
-            jdoodleSessionRef.current = null;
-          }
-          socket.emit("terminal:relay-finished", {
-            roomId: roomIdRef.current,
-            executionId,
-            exitCode,
-            reason,
-          });
-        },
-      });
-
-      jdoodleSessionRef.current = { executionId, ...runner };
-    };
-    const onInputForwarded = ({ executionId, input }) => {
-      if (jdoodleSessionRef.current?.executionId === executionId) {
-        jdoodleSessionRef.current.sendInput(input);
-      }
-    };
-    const onStopRequested = ({ executionId, reason }) => {
-      if (jdoodleSessionRef.current?.executionId === executionId) {
-        const current = jdoodleSessionRef.current;
-        jdoodleSessionRef.current = null;
-        current.stop(reason || "stopped_by_user");
-      }
-    };
     const onDisconnect = () => {
       clearStartTimeout();
-      if (jdoodleSessionRef.current) {
-        jdoodleSessionRef.current.stop("disconnected");
-        jdoodleSessionRef.current = null;
-      }
       if (activeExecutionRef.current) {
         activeExecutionRef.current = null;
       }
@@ -247,9 +175,6 @@ const EditorPage = () => {
     socket.on("room-host", onRoomHost);
     socket.on("terminal:authorized-users", onAuthorizedUsers);
     socket.on("terminal:started", onTerminalStarted);
-    socket.on("terminal:jdoodle-session", onJdoodleSession);
-    socket.on("terminal:input-forwarded", onInputForwarded);
-    socket.on("terminal:stop-requested", onStopRequested);
     socket.on("terminal:output", onTerminalOutput);
     socket.on("terminal:error", onTerminalError);
     socket.on("terminal:finished", onTerminalFinished);
@@ -281,14 +206,7 @@ const EditorPage = () => {
       socket.off("receive-chat", onReceiveChat);
       socket.off("room-host", onRoomHost);
       socket.off("terminal:authorized-users", onAuthorizedUsers);
-      if (jdoodleSessionRef.current) {
-        jdoodleSessionRef.current.stop("owner_left");
-        jdoodleSessionRef.current = null;
-      }
       socket.off("terminal:started", onTerminalStarted);
-      socket.off("terminal:jdoodle-session", onJdoodleSession);
-      socket.off("terminal:input-forwarded", onInputForwarded);
-      socket.off("terminal:stop-requested", onStopRequested);
       socket.off("terminal:output", onTerminalOutput);
       socket.off("terminal:error", onTerminalError);
       socket.off("terminal:finished", onTerminalFinished);
@@ -363,27 +281,16 @@ const EditorPage = () => {
   };
 
   const handleStopCode = () => {
-    const execId = activeExecutionRef.current?.executionId;
-    if (jdoodleSessionRef.current?.executionId === execId) {
-      const current = jdoodleSessionRef.current;
-      jdoodleSessionRef.current = null;
-      current.stop("stopped_by_user");
-    }
     socket.emit("terminal:stop", {
       roomId,
-      executionId: execId,
+      executionId: activeExecutionRef.current?.executionId,
     });
   };
 
   const handleSendTerminalInput = (input) => {
-    const execId = activeExecutionRef.current?.executionId;
-    if (jdoodleSessionRef.current?.executionId === execId) {
-      jdoodleSessionRef.current.sendInput(input);
-      return;
-    }
     socket.emit("terminal:input", {
       roomId,
-      executionId: execId,
+      executionId: activeExecutionRef.current?.executionId,
       input,
     });
   };

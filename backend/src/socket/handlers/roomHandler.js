@@ -1,4 +1,5 @@
-const { MAX_CODE_LENGTH, MAX_CHAT_LENGTH } = require("../../config/env");
+const { IS_PROD, MAX_CODE_LENGTH, MAX_CHAT_LENGTH } = require("../../config/env");
+const { executeOnJudge0 } = require("../../modules/codeExecution/judge0Service");
 const { isValidRoomId, sanitizeUsername, isAllowedLanguage } = require("../../utils/validation");
 
 function registerRoomHandlers({ io, socket, roomService, terminalManager }) {
@@ -54,6 +55,9 @@ function registerRoomHandlers({ io, socket, roomService, terminalManager }) {
     socket.emit("language-change", room.language || "python");
     socket.emit("room-host", { hostId: roomService.getHostId(roomId) });
     socket.emit("terminal:authorized-users", terminalManager.getAuthorizedUsers(roomId));
+    if (room.lastOutput) {
+      socket.emit("code-output", room.lastOutput);
+    }
 
     const list = syncRoomUsers(roomId);
     if (typeof callback === "function") {
@@ -92,6 +96,30 @@ function registerRoomHandlers({ io, socket, roomService, terminalManager }) {
     const safeMessage = message.trim().slice(0, MAX_CHAT_LENGTH);
     const safeUser = sanitizeUsername(user);
     socket.to(roomId).emit("receive-chat", { user: safeUser, message: safeMessage });
+  });
+
+  socket.on("run-code", async ({ roomId, code, language, user } = {}) => {
+    const room = roomService.getRoom(roomId);
+    if (!isValidRoomId(roomId) || !room) return;
+
+    const runBy = sanitizeUsername(user);
+    io.to(roomId).emit("run-started", { runBy });
+
+    try {
+      const output = await executeOnJudge0(code, language);
+      const payload = { output, runBy, error: false };
+      room.lastOutput = payload;
+      io.to(roomId).emit("code-output", payload);
+    } catch (err) {
+      const message = IS_PROD
+        ? "Execution failed"
+        : err?.response?.data
+          ? JSON.stringify(err.response.data)
+          : err.message || "Execution failed";
+      const payload = { output: message, runBy, error: true };
+      room.lastOutput = payload;
+      io.to(roomId).emit("code-output", payload);
+    }
   });
 
   socket.on("leave-room", ({ roomId } = {}) => {
