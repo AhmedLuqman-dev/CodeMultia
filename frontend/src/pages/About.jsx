@@ -12,7 +12,7 @@ const features = [
   },
   {
     title: "Code execution",
-    description: "Run Python, C++, Java, C, and JavaScript through the Judge0 API.",
+    description: "Run Python, C++, Java, C, and JavaScript through the JDoodle API.",
   },
   {
     title: "Room sessions",
@@ -28,7 +28,7 @@ const features = [
   },
 ];
 
-const stack = ["React", "Vite", "Socket.IO", "Express", "Monaco Editor", "Judge0"];
+const stack = ["React", "Vite", "Socket.IO", "Express", "Monaco Editor", "JDoodle"];
 
 const About = () => {
   return (
