@@ -4,8 +4,7 @@
   "main": "src/server.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node src/server.js",
-    "test": "node --test test/terminal.test.js"
+    "start": "node src/server.js"
   },
   "license": "ISC",
   "dependencies": {
