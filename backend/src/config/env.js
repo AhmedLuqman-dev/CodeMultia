@@ -20,12 +20,17 @@ const MAX_USERNAME_LENGTH = 32;
 const MAX_CHAT_LENGTH = 2000;
 const ROOM_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
+const JDOODLE_CLIENT_ID = process.env.JDOODLE_CLIENT_ID || "";
+const JDOODLE_CLIENT_SECRET = process.env.JDOODLE_CLIENT_SECRET || "";
+const JDOODLE_AUTH_TOKEN_URL = "https://api.jdoodle.com/v1/auth-token";
+const JDOODLE_WS_URL = "https://api.jdoodle.com/v1/stomp";
+
 const LANGUAGE_MAP = {
-  python: 71,
-  cpp: 54,
-  c: 50,
-  java: 62,
-  javascript: 63,
+  python: { language: "python3", versionIndex: 5 },
+  cpp: { language: "cpp17", versionIndex: 1 },
+  c: { language: "c", versionIndex: 5 },
+  java: { language: "java", versionIndex: 5 },
+  javascript: { language: "nodejs", versionIndex: 5 },
 };
 
 module.exports = {
@@ -39,4 +44,8 @@ module.exports = {
   MAX_CHAT_LENGTH,
   ROOM_ID_PATTERN,
   LANGUAGE_MAP,
+  JDOODLE_CLIENT_ID,
+  JDOODLE_CLIENT_SECRET,
+  JDOODLE_AUTH_TOKEN_URL,
+  JDOODLE_WS_URL,
 };

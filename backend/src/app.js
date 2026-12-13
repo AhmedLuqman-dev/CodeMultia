@@ -1,7 +1,6 @@
 const express = require("express");
 const cors = require("cors");
 const { CORS_ORIGIN } = require("./config/env");
-const codeExecutionRoutes = require("./modules/codeExecution/codeExecutionRoutes");
 
 function createApp() {
   const app = express();
@@ -14,7 +13,9 @@ function createApp() {
   );
 
   app.use(express.json({ limit: "256kb" }));
-  app.use("/api", codeExecutionRoutes);
+  app.get("/health", (_req, res) => {
+    res.json({ ok: true, executionProvider: "jdoodle" });
+  });
 
   return app;
 }
