@@ -9,18 +9,19 @@ Real-time collaborative code editor with multi-language execution and integrated
 ## Features
 
 - **Real-time code collaboration** – WebSockets (Socket.IO)
-- **Multi-language support** – Python, C++, Java, C, and JavaScript via Judge0
+- **Interactive multi-language terminal** – Python, C++, Java, C, and JavaScript via JDoodle Interactive WebSocket API and xterm.js
 - **Integrated chat** – Communicate in the same session
-- **Room-based sessions** – Isolated collaboration workspaces
+- **Room-based sessions** – Isolated collaboration workspaces with host authorization controls
 - **Modern UI** – Responsive layout with Monaco Editor
 
 ## Tech Stack
 
-**Frontend:** React, Vite, Monaco Editor, Socket.IO Client
+**Frontend:** React, Vite, Monaco Editor, xterm.js, Socket.IO Client
 
-**Backend:** Node.js, Express, Socket.IO, Judge0 API
+**Backend:** Node.js, Express, Socket.IO, JDoodle Compiler API
 
 **Deployment:** Vercel (frontend), Render (backend)
+
 
 ## License
 
